@@ -1,0 +1,12 @@
+{
+  "name": "PageSnap Book Scanner",
+  "short_name": "PageSnap",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#111827",
+  "description": "Fast automatic book-page scanner with local PDF export.",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

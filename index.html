@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <meta name="description" content="Fast automatic book-page scanner that saves pages and exports them to PDF.">
+  <title>PageSnap — Book Scanner</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true"><span></span><span></span></div>
+        <div>
+          <div class="brand-name">PageSnap</div>
+          <div class="brand-subtitle">FAST BOOK SCANNER</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span class="save-indicator" id="saveIndicator"><i></i> Saved on this device</span>
+        <button class="icon-button" id="helpButton" type="button" aria-label="Help" title="How it works">?</button>
+      </div>
+    </header>
+
+    <section class="workspace">
+      <section class="camera-column">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">LIVE SCANNER</p>
+            <h1>Scan a book, page by page.</h1>
+            <p class="muted">Start once. Hold each page steady. PageSnap captures it and waits for the next page.</p>
+          </div>
+          <div class="mode-pill" id="modePill"><span class="mode-dot"></span><span id="modeText">Camera off</span></div>
+        </div>
+
+        <div class="camera-frame" id="cameraFrame">
+          <video id="cameraVideo" autoplay playsinline muted></video>
+          <canvas id="analysisCanvas" hidden></canvas>
+          <div class="camera-placeholder" id="cameraPlaceholder">
+            <div class="placeholder-icon"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 10.5A3.5 3.5 0 0 1 8.5 7H22l4 4h13.5a3.5 3.5 0 0 1 3.5 3.5v24a3.5 3.5 0 0 1-3.5 3.5h-31A3.5 3.5 0 0 1 5 38.5z"/><path d="M14 21c4-4 9-4 13 0M14 27c4-4 9-4 13 0M14 33c4-4 9-4 13 0"/></svg></div>
+            <h2>Your camera preview will appear here</h2>
+            <p>Allow camera access when your browser asks.</p>
+          </div>
+          <div class="scan-guide" aria-hidden="true">
+            <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+            <div class="guide-label">Keep the full page inside the frame</div>
+          </div>
+          <div class="capture-flash" id="captureFlash"></div>
+          <div class="camera-status" id="cameraStatus"><span class="status-led"></span><span id="statusText">Camera is off</span></div>
+          <div class="camera-error" id="cameraError" hidden></div>
+        </div>
+
+        <div class="capture-controls">
+          <button class="primary-button" id="startButton" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.8a2 2 0 0 1 3-1.73l8.5 4.9a2 2 0 0 1 0 3.46l-8.5 4.9A2 2 0 0 1 8 15.6z"/></svg>
+            <span>Start scanning</span>
+          </button>
+          <button class="stop-button" id="finishButton" type="button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            Finish & export
+          </button>
+        </div>
+        <div class="quick-stats">
+          <div><span class="stat-value" id="pageCount">0</span><span class="stat-label">PAGES CAPTURED</span></div>
+          <div class="stat-divider"></div>
+          <div><span class="stat-value" id="captureState">Ready</span><span class="stat-label">SCANNER STATUS</span></div>
+          <div class="stat-divider"></div>
+          <div><span class="stat-value" id="lastCapture">—</span><span class="stat-label">LAST CAPTURE</span></div>
+        </div>
+        <div class="how-strip">
+          <div class="how-item"><span class="how-number">1</span><span><b>Start once</b><small>Keep the camera over the page.</small></span></div>
+          <div class="how-item"><span class="how-number">2</span><span><b>Hold still</b><small>It captures when the view settles.</small></span></div>
+          <div class="how-item"><span class="how-number">3</span><span><b>Turn the page</b><small>Lift and reposition your phone.</small></span></div>
+        </div>
+      </section>
+
+      <aside class="side-column">
+        <section class="panel session-panel">
+          <div class="panel-heading"><div><p class="eyebrow">YOUR DOCUMENT</p><h2>Scan session</h2></div><span class="count-chip" id="pageCountChip">0 pages</span></div>
+          <label class="field-label" for="documentName">PDF file name</label>
+          <input id="documentName" class="text-field" type="text" maxlength="90" value="My book scan" autocomplete="off">
+          <div class="session-summary"><span class="summary-icon">▤</span><div><b id="sessionSummaryName">My book scan.pdf</b><small id="sessionSummaryMeta">Ready for your first page</small></div></div>
+          <div class="panel-divider"></div>
+          <div class="panel-heading compact"><h3>Scan settings</h3><span class="subtle-label">CHANGE ANYTIME</span></div>
+          <label class="field-label" for="enhancement">Page appearance</label>
+          <select class="select-field" id="enhancement">
+            <option value="auto">Auto enhance</option>
+            <option value="color">Original color</option>
+            <option value="gray">Grayscale</option>
+            <option value="bw">Black & white</option>
+          </select>
+          <div class="setting-row"><div><b>Automatic page correction</b><small>Detect page outline using several image-analysis passes; crop and straighten</small></div><label class="switch"><input type="checkbox" id="autoCropToggle" checked><span></span></label></div>
+          <div class="setting-row"><div><b>Reduce uneven lighting</b><small>Balance broad shadows while preserving ink and paper colour</small></div><label class="switch"><input type="checkbox" id="shadowToggle" checked><span></span></label></div>
+          <div class="engine-load-row">
+            <p class="tiny-note engine-note" id="cropEngineStatus">Camera starts immediately. Advanced page detection is optional and loads only when requested.</p>
+            <button class="engine-load-button" id="loadCropEngineButton" type="button">Load page detector</button>
+          </div>
+          <div class="setting-row"><div><b>Capture sound</b><small>Beep and vibrate after a page</small></div><label class="switch"><input type="checkbox" id="soundToggle" checked><span></span></label></div>
+          <div class="setting-row"><div><b>Keep screen awake</b><small>While scanning, where supported</small></div><label class="switch"><input type="checkbox" id="wakeToggle" checked><span></span></label></div>
+          <div class="setting-row"><div><b>Searchable PDF (OCR)</b><small>Recognize printed English text; export takes longer</small></div><label class="switch"><input type="checkbox" id="ocrToggle"><span></span></label></div>
+          <div class="panel-divider"></div>
+          <div class="storage-row"><span>Local autosave</span><b id="storageText">Checking storage…</b></div>
+          <div class="storage-row folder-row"><span>Export destination</span><button class="text-button" id="folderButton" type="button">Choose folder</button></div>
+          <p class="tiny-note" id="folderName">Default: Downloads folder. Folder selection depends on browser support.</p>
+          <p class="tiny-note">Pages are stored in this browser on this device. Export your PDF before clearing browser data or switching devices.</p>
+        </section>
+
+        <section class="panel pages-panel">
+          <div class="panel-heading"><div><p class="eyebrow">REVIEW</p><h2>Your pages</h2></div><button class="text-button" id="clearButton" type="button" disabled>Clear all</button></div>
+          <div class="empty-pages" id="emptyPages"><div class="empty-stack"><span></span><span></span><span></span></div><b>No pages yet</b><p>Your captured pages will appear here. You can delete or reorder them before exporting.</p></div>
+          <div class="page-grid" id="pageGrid"></div>
+          <div class="review-footer" id="reviewFooter" hidden><span id="reviewCount">0 pages</span><span>Use arrows to reorder</span></div>
+        </section>
+      </aside>
+    </section>
+    <footer class="app-footer"><span>PageSnap v0.4 · Responsive startup & on-demand page detection</span><span>Works best in a well-lit room with the rear camera.</span></footer>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog class="modal" id="helpDialog">
+    <div class="modal-header"><div><p class="eyebrow">QUICK GUIDE</p><h2>How automatic scanning works</h2></div><button class="icon-button close-modal" type="button" aria-label="Close">×</button></div>
+    <div class="modal-content">
+      <p>Press <b>Start scanning</b> once. PageSnap watches the camera preview for movement. When the view becomes steady, it captures a page, saves it locally, and waits until it sees a meaningful change before capturing again.</p>
+      <ol><li>Place the full page inside the guide and hold your phone steady.</li><li>Wait for the capture beep and the page count to increase.</li><li>Lift your phone, turn the page, point it at the next page and hold still.</li><li>Press <b>Finish & export</b> when you are done.</li></ol>
+      <p class="notice"><b>Important:</b> This is still an early prototype. PageSnap now checks several kinds of page-edge evidence, but automatic cropping can still fail when the paper edge has little contrast, is covered, or curves near the spine. Broad shadow balancing is not the same as removing a hard hand shadow. Review the thumbnails before exporting.</p>
+      <p>Camera access requires a secure website address (HTTPS) or localhost. Keep this page open while scanning. The pages are saved in this browser's local storage area (IndexedDB), not uploaded to a server.</p>
+    </div>
+    <div class="modal-actions"><button class="primary-button small" id="helpDone" type="button">Got it</button></div>
+  </dialog>
+
+  <dialog class="modal export-modal" id="exportDialog">
+    <div class="modal-header"><div><p class="eyebrow">EXPORT</p><h2 id="exportTitle">Preparing your PDF</h2></div><button class="icon-button close-export" type="button" aria-label="Close" id="exportClose">×</button></div>
+    <div class="modal-content">
+      <div class="progress-track"><div class="progress-fill" id="exportProgress"></div></div>
+      <p class="export-status" id="exportStatus">Getting your pages ready…</p>
+      <p class="tiny-note" id="exportHint">Large documents can take a little longer to package.</p>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
