@@ -1,76 +1,62 @@
-# PageSnap — Book Scanner Prototype v0.3
+# PageSnap — Book Scanner Prototype v0.5
 
-A static, Android-first browser app for quickly capturing one book page at a time, automatically waiting for the next page, saving scans locally, and exporting a multi-page PDF.
+Android-first browser/PWA book scanner. Existing local scan data is preserved by keeping the IndexedDB database name `pagesnap-local-v1`.
 
-## What this prototype does
+## v0.5 fixes
 
-- Uses the rear camera when the browser provides it.
-- Starts automatic capture with one tap. It looks for a steady camera view, captures a page, then waits for a visible scene change before accepting the next page.
-- Gives a beep/vibration (where the device/browser allows it).
-- Saves each processed JPEG page immediately in IndexedDB on the device.
-- Offers Auto enhance, Original color, Grayscale, and Black & white output modes.
-- Uses multiple OpenCV.js detection passes (Canny edges, global thresholding, and adaptive thresholding) to find likely four-corner page outlines, crop them, and correct perspective when the page boundary is clear.
-- Balances broad uneven lighting by estimating the page illumination field, then gently correcting shadowed areas while preserving ink and colour. A built-in JavaScript fallback still runs if OpenCV cannot load.
-- Lets you delete pages and move them earlier/later before export.
-- Exports all saved pages to one PDF; optional English OCR adds a nearly invisible text layer for searching/selecting recognized text.
-- Provides a PWA manifest and a small service worker for caching the app shell.
+- Automatic page detector loading now starts when the user starts scanning (not by relying on a separate manual button).
+- OpenCV initialization supports both Promise-based `@techstark/opencv-js` releases and older runtime-callback builds. The prior code checked only for a ready global object and could silently treat a Promise as an unavailable detector.
+- A capture waits at most 2.4 seconds for the background detector. If initialization takes longer, the image is still saved quickly and clearly marked as needing reprocessing; it is not falsely labelled corrected.
+- Page candidate scoring penalizes very wide, large contours likely to be an entire two-page book spread, favoring a single page. This is a heuristic, not a guarantee; frame one page at a time for best results.
+- Lighting correction is more conservative, protects dark print from the gain, and avoids the extra global contrast boost that could wash out already-bright paper.
+- Added a **Reprocess saved pages** button so older uncropped captures can be processed without deleting and recapturing them.
+- The thumbnail now shows the entire captured/processed image (`object-fit: contain`) so its visible contents match the PDF page.
+- Fixed the review panel empty state appearing at the same time as saved page cards.
+- Local saved size now reports the actual combined Blob size in KB/MB instead of a coarse browser usage estimate that can round small scans down to 0 MB.
+- PDF export embeds the exact `page.blob` used by the thumbnail, so both display and export use the same processed image. Before export, PageSnap warns if any saved pages have no confirmed perspective correction.
 
-## Important limitations — please read
+## How processing works
 
-This is an MVP/prototype, not a CamScanner replacement. Auto-capture is still based on image stability and scene-change detection. Page correction now uses OpenCV.js contour detection to look for a four-corner page boundary and perspective-warp the capture. It falls back to the original frame when it cannot find a convincing outline. This can fail when the page edge blends into the desk, the page is partly covered, the book is curved, or the lighting is poor. Illumination balancing can soften broad lighting differences, but it cannot reliably remove a hard hand shadow or deep spine shadow. Curved-page dewarping is **not** included. The advanced OpenCV page detector is NOT downloaded at startup. The app and camera remain interactive immediately; tap **Load page detector** in Scan settings only when you want advanced automatic cropping. If OpenCV cannot load, automatic perspective cropping is unavailable, but the built-in lighting-correction fallback and scanning/PDF features continue to work. The app does not guarantee every capture will finish in 3 seconds. The camera's still-photo resolution and capture speed depend on browser and phone support; it uses the browser's `ImageCapture` API when available, but falls back to a video frame if the still-photo request takes more than one second.
+1. The camera starts while OpenCV downloads/initializes in the background.
+2. Once a page is stable, PageSnap captures the image. It gives an already-loading detector up to 2.4 seconds to become ready so it does not hold up the scan session.
+3. If the detector is not ready in that short window, it saves the image unmodified for perspective and marks it for later reprocessing. Once the detector is ready, use **Reprocess saved pages**. If ready, it searches for a plausible four-corner single-page outline and applies perspective correction only when confidence checks pass.
+4. It gently balances broad illumination and applies the selected appearance mode.
+5. The final JPEG Blob is saved to IndexedDB. That same Blob is used for the review thumbnail and PDF export.
 
-OCR is optional and can take a long time on 100–300 pages. The OCR and PDF libraries are loaded from a CDN, so exporting and OCR need an internet connection. Page images are stored locally in this browser; they are not uploaded by this app. Browser storage can be cleared by the user or the operating system, so export important documents.
+The page detector is loaded from the pinned `@techstark/opencv-js` distribution using jsDelivr, with unpkg and an older release as fallbacks. A first-time download is required. The app and camera interface do not block while it loads, but the first page may take longer to process. The page image is not uploaded to a server.
 
-## Run it
+## Update existing GitHub Pages deployment
 
-Camera access is restricted to secure contexts. Serve this folder from an HTTPS website, or from `localhost` during development. Opening `index.html` directly from a phone's file browser will generally not grant camera access.
+1. Download and extract the v0.5 ZIP.
+2. Replace all files in the GitHub repository with the extracted files, keeping the directory structure and placing `index.html` at the repository root.
+3. Commit the change and allow GitHub Pages to publish.
+4. Close old PageSnap tabs, reopen the site and refresh once. The service worker cache is versioned as v5.
+5. Your previous pages remain in the same local IndexedDB database. In **Your pages**, tap **Reprocess saved pages** to process the older photos.
 
-### Quick local test on a computer
+Do **not** clear Chrome site data, because that would erase locally saved scans.
 
-```bash
-cd pagesnap_app
-python -m http.server 8000
-```
+## Testing checklist
 
-Open `http://localhost:8000` in a desktop browser for a UI test. For actual phone camera use, publish it to an HTTPS host.
+- Start scanning: confirm camera starts and page detector status changes to ready or gives an explicit failure.
+- Hold a single page in frame: confirm the scan card says “Page cropped and straightened” when correction succeeds.
+- Check that the thumbnail shows the full resulting page, not a center-cropped preview.
+- Export a PDF and compare the PDF page with the thumbnail; they should match because they use the same stored Blob.
+- Try an open two-page spread: the detector should reject a very wide spread when it can identify a single page, but the user should still frame one page for best results.
+- Try uneven lighting: check that the text remains dark and highlights are not made brighter by an extra contrast pass.
 
-### Publish with GitHub Pages
+## Checks performed
 
-1. Create a new GitHub repository.
-2. Upload the contents of this folder to the repository root (the `index.html` file must be at the root).
-3. In the repository, open **Settings → Pages**.
-4. Choose **Deploy from a branch**, select the `main` branch and `/ (root)`, then save.
-5. Wait for GitHub Pages to publish the site, then open the provided `https://...github.io/...` address on your Android phone using Chrome.
-6. Allow camera permission. Use the browser menu's **Install app** or **Add to Home screen** option if you want an app-like icon.
+- `node --check app.js` passes.
+- A small runtime harness confirms that the detector loader handles both Promise-based OpenCV modules and older callback-style runtime initialization.
+- The contour scoring and perspective geometry were checked against a synthetic tilted single-page image using the equivalent OpenCV contour/warp steps. This is a synthetic test, not a validation of the Android camera feed.
+- The supplied screenshot shows an uncorrected full open-book/table image; its low-resolution thumbnail is not suitable as a reliable raw-frame detector test.
 
-## Test workflow
+## Important limitations
 
-1. Open the HTTPS site in Chrome on Android.
-2. Tap **Start scanning** and grant camera access.
-3. Place one page in the guide and hold still until the capture feedback happens.
-4. Lift the phone, turn the page, bring the next page into view, and hold still.
-5. Confirm the page counter and thumbnail increase after each capture.
-6. Press **Finish & export** and check the PDF.
-7. Test delete/reorder before relying on it for a large textbook.
+This remains a browser prototype, not a CamScanner-equivalent scanner. Four-corner contour detection can still fail on curved pages, weak page/table contrast, pages clipped by the camera frame, strong glare, hand shadows, or a page edge hidden by the book spine. It cannot recover details that are clipped to pure white by glare. The detector is heuristic and has not been validated on the user's actual raw camera frames or physical Android device. A native Android CameraX implementation and a trained document-boundary/dewarping model would be the next step for more consistent results. The app does not guarantee every capture will be processed in three seconds, especially the first one while OpenCV loads.
 
-## Next engineering milestone
+The PDF engine and optional OCR are loaded from CDNs during export. OCR applies to printed English text and can take substantial time on 100–300 pages. Export important PDFs before clearing browser data or changing devices.
 
-The next quality milestone is a manual crop/rotate correction screen for pages where automatic corner detection fails, followed by curved-page dewarping. For dependable speed and camera control at scale, a native Android camera pipeline (CameraX) is still the stronger long-term route. An iOS build can follow after the Android workflow is validated.
+## Run locally
 
-
-## Version 0.3 changes
-
-- Page detection now evaluates edge, Otsu/global threshold, and adaptive-threshold contours rather than relying on one Canny contour pass. Candidate outlines are checked for size, angle, shape and edge support before cropping.
-- Perspective output dimensions now average opposite sides to reduce skewed stretching.
-- Uneven-lighting correction now estimates broad illumination and applies gentle shadow balancing; it is no longer just a CLAHE contrast boost.
-- OpenCV loading now tries stable and current package builds across two CDNs and reports whether the engine is actually ready.
-- Capture feedback explains whether the page was straightened or saved uncropped, and whether lighting needed correction.
-
-
-## Version 0.4 — startup responsiveness fix
-
-- Removed automatic OpenCV.js loading from app startup. The previous release injected a large external WebAssembly-backed script as soon as the page initialized, which could leave mobile browsers appearing to load or become temporarily unresponsive.
-- Removed the OpenCV wait from the Start scanning action. Camera startup and automatic capture begin as soon as camera access is ready.
-- Added an explicit **Load page detector** control in Scan settings. Advanced perspective correction is optional; if the library is unavailable, scanning, local autosave, and built-in lighting correction remain usable.
-- Shortened the external fallback list and detector initialization timeout.
-- Bumped the service-worker cache to v4 so deployed browsers replace the older cached app shell.
+Serve the folder over HTTPS or localhost. Camera access is not generally available from a local `file://` URL.

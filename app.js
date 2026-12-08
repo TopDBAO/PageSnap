@@ -14,7 +14,7 @@ const els = {
   help: $('helpDialog'), helpButton: $('helpButton'), helpDone: $('helpDone'),
   export: $('exportDialog'), exportTitle: $('exportTitle'), exportStatus: $('exportStatus'),
   exportProgress: $('exportProgress'), exportHint: $('exportHint'), exportClose: $('exportClose'),
-  folderButton: $('folderButton'), folderName: $('folderName'), loadEngine: $('loadCropEngineButton')
+  folderButton: $('folderButton'), folderName: $('folderName'), loadEngine: $('loadCropEngineButton'), reprocess: $('reprocessButton')
 };
 
 const DB_NAME = 'pagesnap-local-v1';
@@ -110,85 +110,124 @@ function loadExternalGlobal(urls, globalName) {
   return task;
 }
 
-// OpenCV.js is loaded in the background after the app starts. The scanner itself
-// remains usable if the CDN is unavailable; in that case it saves the uncropped
-// frame rather than risking a broken capture.
+// OpenCV is loaded automatically when a scan session starts, but it never
+// blocks the interface or camera startup. Newer @techstark builds expose cv as
+// a Promise; older builds expose a runtime object that becomes ready later.
 function isOpenCvReady(candidate = window.cv) {
-  return !!(candidate && candidate.Mat && candidate.MatVector &&
-    candidate.findContours && candidate.getPerspectiveTransform && candidate.warpPerspective);
+  return !!(candidate && typeof candidate.then !== 'function' && candidate.Mat &&
+    candidate.MatVector && candidate.findContours && candidate.getPerspectiveTransform &&
+    candidate.warpPerspective && candidate.imread && candidate.imshow);
 }
 
-function preloadOpenCv() {
-  if (isOpenCvReady()) {
-    if (els.cropEngine) els.cropEngine.textContent = 'Page detection engine ready · lighting correction available.';
-    return Promise.resolve(window.cv);
-  }
-  if (openCvLoadPromise) return openCvLoadPromise;
-  if (openCvUnavailable) return Promise.resolve(null);
+function waitForOpenCvRuntime(timeoutMs = 35000) {
+  return new Promise((resolve, reject) => {
+    const started = performance.now();
+    let settled = false;
+    let watchedPromise = null;
+    let pollTimer = 0;
+    const finish = (error, cv) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(pollTimer);
+      if (error) reject(error);
+      else {
+        window.cv = cv;
+        resolve(cv);
+      }
+    };
+    const check = () => {
+      if (settled) return;
+      const candidate = window.cv;
+      if (isOpenCvReady(candidate)) return finish(null, candidate);
+      if (candidate && typeof candidate.then === 'function' && candidate !== watchedPromise) {
+        watchedPromise = candidate;
+        Promise.resolve(candidate).then(cv => {
+          if (isOpenCvReady(cv)) finish(null, cv);
+          else if (!settled) finish(new Error('OpenCV initialized without the required page-detection functions'));
+        }).catch(error => finish(error || new Error('OpenCV initialization failed')));
+      }
+      if (performance.now() - started >= timeoutMs) {
+        return finish(new Error('OpenCV initialization timed out'));
+      }
+      pollTimer = setTimeout(check, 100);
+    };
+    check();
+  });
+}
 
+function loadOpenCvScript(url, timeoutMs = 18000) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = true;
+    script.crossOrigin = 'anonymous';
+    script.dataset.pagesnapOpenCv = 'true';
+    const timeout = setTimeout(() => {
+      script.remove();
+      reject(new Error('OpenCV script download timed out'));
+    }, timeoutMs);
+    script.onload = () => { clearTimeout(timeout); resolve(script); };
+    script.onerror = () => { clearTimeout(timeout); script.remove(); reject(new Error('Could not download OpenCV')); };
+    document.head.appendChild(script);
+  });
+}
+
+function preloadOpenCv(forceRetry = false) {
+  if (isOpenCvReady()) return Promise.resolve(window.cv);
+  // Never start two copies of OpenCV at once. A forced retry only replaces a
+  // previously completed failure, not a detector that is currently loading.
+  if (openCvLoadPromise && !openCvUnavailable) return openCvLoadPromise;
+  if (openCvUnavailable && !forceRetry) return Promise.resolve(null);
+  if (forceRetry) openCvLoadPromise = null;
+
+  openCvUnavailable = false;
   openCvLoadPromise = (async () => {
-    // Load only after the user explicitly requests the advanced detector.
-    // Keep the fallback list short so a failed CDN never looks like an endless load.
     const urls = [
-      'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.12.0-release.1/dist/opencv.js',
-      'https://unpkg.com/@techstark/opencv-js@4.12.0-release.1/dist/opencv.js'
+      'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@5.0.0-release.1/dist/opencv.js',
+      'https://unpkg.com/@techstark/opencv-js@5.0.0-release.1/dist/opencv.js',
+      'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.12.0-release.1/dist/opencv.js'
     ];
-
+    let lastError = null;
+    const overallDeadline = performance.now() + 65000;
     for (const url of urls) {
+      const remaining = overallDeadline - performance.now();
+      if (remaining <= 1500) break;
       try {
-        await new Promise((resolve, reject) => {
-          let finished = false;
-          const timeout = setTimeout(() => done(new Error('OpenCV initialization timed out')), 12000);
-          const done = (error) => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timeout);
-            error ? reject(error) : resolve();
-          };
-
-          const moduleConfig = window.Module || {};
-          const previousRuntime = moduleConfig.onRuntimeInitialized;
-          moduleConfig.onRuntimeInitialized = function () {
-            if (typeof previousRuntime === 'function') {
-              try { previousRuntime(); } catch (_) {}
-            }
-            // Some builds attach cv immediately after runtime initialization.
-            const waitForCv = () => {
-              if (finished) return;
-              if (isOpenCvReady()) return done();
-              setTimeout(waitForCv, 80);
-            };
-            waitForCv();
-          };
-          window.Module = moduleConfig;
-
-          const script = document.createElement('script');
-          script.src = url;
-          script.async = true;
-          script.crossOrigin = 'anonymous';
-          script.onload = () => {
-            const started = performance.now();
-            const check = () => {
-              if (isOpenCvReady()) return done();
-              if (finished) return;
-              if (performance.now() - started > 11500) return done(new Error('OpenCV did not become ready'));
-              setTimeout(check, 100);
-            };
-            check();
-          };
-          script.onerror = () => done(new Error(`Could not download OpenCV from ${new URL(url).host}`));
-          document.head.appendChild(script);
-        });
-        if (!isOpenCvReady()) throw new Error('OpenCV loaded without the expected functions');
-        if (els.cropEngine) els.cropEngine.textContent = 'Page detection engine ready · lighting correction available.';
-        return window.cv;
+        if (els.cropEngine) els.cropEngine.textContent = 'Loading page detection engine… camera remains available.';
+        // A compatibility object is needed by older OpenCV.js builds. Promise-
+        // based builds ignore it and are normalized in waitForOpenCvRuntime.
+        const moduleConfig = window.Module || {};
+        const previousRuntime = moduleConfig.onRuntimeInitialized;
+        moduleConfig.onRuntimeInitialized = function () {
+          if (typeof previousRuntime === 'function') {
+            try { previousRuntime(); } catch (_) {}
+          }
+        };
+        window.Module = moduleConfig;
+        await loadOpenCvScript(url, Math.min(18000, overallDeadline - performance.now()));
+        const cv = await waitForOpenCvRuntime(Math.max(1500, Math.min(18000, overallDeadline - performance.now())));
+        if (!isOpenCvReady(cv)) throw new Error('OpenCV runtime is not ready');
+        if (els.cropEngine) els.cropEngine.textContent = 'Page detector ready · automatic correction is active.';
+        if (els.loadEngine) {
+          els.loadEngine.hidden = true;
+          els.loadEngine.disabled = false;
+        }
+        return cv;
       } catch (error) {
-        // Try another CDN/build. Do not silently treat a script download as ready.
+        lastError = error;
+        // Prevent a failed Promise/object from poisoning the next CDN attempt.
+        try { delete window.cv; } catch (_) { window.cv = undefined; }
+        document.querySelectorAll('script[data-pagesnap-opencv="true"]').forEach(node => node.remove());
       }
     }
-
     openCvUnavailable = true;
-    if (els.cropEngine) els.cropEngine.textContent = 'Page detector unavailable · lighting correction will use the built-in fallback.';
+    if (els.cropEngine) els.cropEngine.textContent = 'Page detector could not initialize. Retrying is available; images will not be silently described as corrected.';
+    if (els.loadEngine) {
+      els.loadEngine.hidden = false;
+      els.loadEngine.disabled = false;
+      els.loadEngine.textContent = 'Retry page detector';
+    }
+    console.error('PageSnap OpenCV unavailable:', lastError);
     return null;
   })();
   return openCvLoadPromise;
@@ -242,6 +281,7 @@ function renderPages() {
   els.reviewFooter.hidden = pages.length === 0;
   els.clear.disabled = pages.length === 0;
   els.finish.disabled = pages.length === 0 || exportBusy;
+  if (els.reprocess) els.reprocess.hidden = pages.length === 0;
   pages.forEach((page, index) => {
     const card = document.createElement('article');
     card.className = 'page-card';
@@ -258,6 +298,16 @@ function renderPages() {
     title.className = 'page-card-title';
     title.textContent = `Page ${index + 1}`;
     footer.appendChild(title);
+    const state = document.createElement('div');
+    state.className = `page-card-state ${page.processing && page.processing.cropDetected ? 'success' : 'warning'}`;
+    state.textContent = page.processing && page.processing.cropDetected
+      ? 'Page cropped and straightened'
+      : page.processing && page.processing.enginePending
+        ? 'Detector was still loading · reprocess this page'
+        : page.processing && page.processing.engineReady
+          ? 'No clear page outline · original kept'
+          : 'Not perspective-corrected';
+    footer.appendChild(state);
     const actions = document.createElement('div');
     actions.className = 'page-card-actions';
     const left = makeMiniAction('←', 'Move page earlier', () => movePage(index, -1), index === 0);
@@ -310,20 +360,11 @@ async function deletePage(index) {
 }
 
 async function updateStorageEstimate() {
-  try {
-    if (navigator.storage && navigator.storage.estimate) {
-      const estimate = await navigator.storage.estimate();
-      const used = estimate.usage || 0;
-      const quota = estimate.quota || 0;
-      const mb = used / (1024 * 1024);
-      const total = quota / (1024 * 1024);
-      els.storage.textContent = total ? `${mb.toFixed(0)} MB / ${total.toFixed(0)} MB` : `${mb.toFixed(0)} MB used`;
-    } else {
-      els.storage.textContent = 'Available';
-    }
-  } catch (_) {
-    els.storage.textContent = 'Available';
-  }
+  const bytes = pages.reduce((total, page) => total + (page.blob && page.blob.size ? page.blob.size : 0), 0);
+  const kb = bytes / 1024;
+  const mb = bytes / (1024 * 1024);
+  const savedSize = mb >= 1 ? `${mb.toFixed(2)} MB` : `${Math.max(1, Math.round(kb))} KB`;
+  els.storage.textContent = `${savedSize} · ${pages.length} page${pages.length === 1 ? '' : 's'}`;
 }
 
 async function ensureCamera() {
@@ -451,9 +492,19 @@ async function startScanning() {
   }
   try {
     primeAudio();
-    // Do not wait for OpenCV here. Camera startup and capture must remain usable
-    // even on slow devices or when the correction CDN is blocked.
+    // Start downloading/initializing the detector in parallel with camera
+    // permission and startup. The UI never waits for the WASM engine.
+    const detectorTask = els.autoCrop.checked ? preloadOpenCv() : Promise.resolve(null);
     await ensureCamera();
+    if (detectorTask) {
+      detectorTask.then(engine => {
+        if (engine) {
+          if (els.cropEngine) els.cropEngine.textContent = 'Page detector ready · automatic correction is active.';
+        } else if (els.cropEngine) {
+          els.cropEngine.textContent = 'Page detector unavailable. Use Retry page detector; scans remain saved without perspective correction.';
+        }
+      }).catch(() => {});
+    }
     scanning = true;
     stableSamples = 0;
     changeSeen = false;
@@ -464,6 +515,7 @@ async function startScanning() {
     els.start.querySelector('span').textContent = 'Pause scanning';
     els.start.querySelector('svg').innerHTML = '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>';
     setStatus('Hold page still…', 'scanning');
+    if (els.autoCrop.checked && !isOpenCvReady() && els.cropEngine) els.cropEngine.textContent = 'Loading page detector in the background. The first correction may take longer.';
     await requestWakeLock();
     monitorHandle = requestAnimationFrame(monitorLoop);
     showToast('Auto scanning started. Hold the first page still.');
@@ -708,17 +760,22 @@ function detectPageQuad(cv, sourceCanvas) {
             const geometry = quadGeometry(quad);
             const inside = quad.every(point => point.x >= 1 && point.y >= 1 && point.x < w - 1 && point.y < h - 1);
             const angleOK = geometry.angles.every(angle => angle >= 34 && angle <= 146);
-            const shapeOK = geometry.aspect >= 0.30 && geometry.aspect <= 2.9;
+            const shapeOK = geometry.aspect >= 0.36 && geometry.aspect <= 1.75;
+            // In this app a capture represents one book page, not a two-page spread.
+            // Very wide outlines covering most of the frame are likely the whole open book.
+            const likelyTwoPageSpread = geometry.aspect > 1.38 && areaRatio > 0.66;
             const sizeOK = geometry.minSide >= Math.min(w, h) * 0.105;
-            if (inside && angleOK && shapeOK && sizeOK && areaRatio >= 0.105 && areaRatio <= 0.965) {
+            if (inside && angleOK && shapeOK && !likelyTwoPageSpread && sizeOK && areaRatio >= 0.12 && areaRatio <= 0.94) {
               const support = edgeSupport(quad, edgeDilated.data, w, h);
               const borderDistance = Math.min(...quad.flatMap(point => [point.x, point.y, w - point.x, h - point.y]));
               const borderPenalty = borderDistance < Math.min(w, h) * 0.025 ? 0.15 : 0;
               const parallelA = Math.abs((quad[1].x - quad[0].x) * (quad[2].y - quad[3].y) - (quad[1].y - quad[0].y) * (quad[2].x - quad[3].x));
               const parallelB = Math.abs((quad[3].x - quad[0].x) * (quad[2].y - quad[1].y) - (quad[3].y - quad[0].y) * (quad[2].x - quad[1].x));
               const parallelScore = 1 / (1 + (parallelA + parallelB) / Math.max(1, geometry.width * geometry.height));
-              const score = areaRatio * 0.52 + support * 0.63 + parallelScore * 0.12 - borderPenalty;
-              candidates.push({ points: quad, areaRatio, support, score, sourceName });
+              const widePagePenalty = geometry.aspect > 1.12 ? Math.min(0.28, (geometry.aspect - 1.12) * 0.48) : 0;
+              const hugeRegionPenalty = areaRatio > 0.72 ? Math.min(0.16, (areaRatio - 0.72) * 0.70) : 0;
+              const score = support * 0.82 + Math.min(areaRatio, 0.72) * 0.25 + parallelScore * 0.12 - borderPenalty - widePagePenalty - hugeRegionPenalty;
+              candidates.push({ points: quad, areaRatio, support, score, sourceName, aspect: geometry.aspect });
             }
           }
           approx.delete();
@@ -827,25 +884,20 @@ function histogramPercentile(histogram, total, percentile) {
 }
 
 function correctUnevenLightingJS(sourceCanvas) {
-  // Built-in fallback: make a small illumination map, blur it with an integral
-  // image, then gently compensate each pixel. This works even when OpenCV's
-  // WASM module is blocked or still downloading.
-  let smallCanvas, smallContext, smallImage;
+  // CPU-only fallback. Estimate the paper's broad illumination at low resolution,
+  // then apply a restrained gain mainly to paper pixels, not dark printed ink.
   try {
-    const scale = Math.min(1, 480 / Math.max(sourceCanvas.width, sourceCanvas.height));
-    smallCanvas = document.createElement('canvas');
-    smallCanvas.width = Math.max(32, Math.round(sourceCanvas.width * scale));
-    smallCanvas.height = Math.max(32, Math.round(sourceCanvas.height * scale));
-    smallContext = smallCanvas.getContext('2d', { willReadFrequently: true });
+    const scale = Math.min(1, 320 / Math.max(sourceCanvas.width, sourceCanvas.height));
+    const smallCanvas = document.createElement('canvas');
+    smallCanvas.width = Math.max(48, Math.round(sourceCanvas.width * scale));
+    smallCanvas.height = Math.max(48, Math.round(sourceCanvas.height * scale));
+    const smallContext = smallCanvas.getContext('2d', { willReadFrequently: true });
     smallContext.drawImage(sourceCanvas, 0, 0, smallCanvas.width, smallCanvas.height);
-    smallImage = smallContext.getImageData(0, 0, smallCanvas.width, smallCanvas.height);
-
+    const smallImage = smallContext.getImageData(0, 0, smallCanvas.width, smallCanvas.height);
     const w = smallCanvas.width, h = smallCanvas.height;
     const gray = new Uint8Array(w * h);
-    const histogram = new Uint32Array(256);
     for (let i = 0, p = 0; i < smallImage.data.length; i += 4, p++) {
-      const value = Math.round(smallImage.data[i] * 0.299 + smallImage.data[i + 1] * 0.587 + smallImage.data[i + 2] * 0.114);
-      gray[p] = value;
+      gray[p] = Math.round(smallImage.data[i] * 0.299 + smallImage.data[i + 1] * 0.587 + smallImage.data[i + 2] * 0.114);
     }
 
     const stride = w + 1;
@@ -858,45 +910,51 @@ function correctUnevenLightingJS(sourceCanvas) {
       }
     }
 
-    const radius = Math.max(8, Math.round(Math.min(w, h) * 0.065));
+    const radius = Math.max(12, Math.round(Math.min(w, h) * 0.11));
     const background = new Uint8Array(w * h);
+    const histogram = new Uint32Array(256);
     for (let y = 0; y < h; y++) {
       const y0 = Math.max(0, y - radius), y1 = Math.min(h, y + radius + 1);
       for (let x = 0; x < w; x++) {
         const x0 = Math.max(0, x - radius), x1 = Math.min(w, x + radius + 1);
         const sum = integral[y1 * stride + x1] - integral[y0 * stride + x1] - integral[y1 * stride + x0] + integral[y0 * stride + x0];
-        const area = (x1 - x0) * (y1 - y0);
-        const value = Math.round(sum / Math.max(1, area));
-        background[y * w + x] = value;
+        const value = Math.round(sum / Math.max(1, (x1 - x0) * (y1 - y0)));
+        const at = y * w + x;
+        background[at] = value;
         histogram[value]++;
       }
     }
 
-    const low = histogramPercentile(histogram, background.length, 0.10);
-    const high = histogramPercentile(histogram, background.length, 0.90);
-    if (high - low < 11) return { canvas: sourceCanvas, enhanced: false };
-    const target = Math.max(220, Math.min(247, histogramPercentile(histogram, background.length, 0.82)));
+    const low = histogramPercentile(histogram, background.length, 0.12);
+    const high = histogramPercentile(histogram, background.length, 0.88);
+    if (high - low < 18) return { canvas: sourceCanvas, enhanced: false };
+    const target = Math.max(205, Math.min(230, histogramPercentile(histogram, background.length, 0.68)));
 
     const output = document.createElement('canvas');
     output.width = sourceCanvas.width;
     output.height = sourceCanvas.height;
-    const outputContext = output.getContext('2d', { willReadFrequently: true });
-    outputContext.drawImage(sourceCanvas, 0, 0);
-    const image = outputContext.getImageData(0, 0, output.width, output.height);
+    const outCtx = output.getContext('2d', { willReadFrequently: true });
+    outCtx.drawImage(sourceCanvas, 0, 0);
+    const image = outCtx.getImageData(0, 0, output.width, output.height);
     const data = image.data;
     for (let y = 0; y < output.height; y++) {
-      const my = Math.min(h - 1, Math.max(0, Math.round(y * (h - 1) / Math.max(1, output.height - 1))));
+      const my = Math.min(h - 1, Math.round(y * (h - 1) / Math.max(1, output.height - 1)));
       for (let x = 0; x < output.width; x++) {
-        const mx = Math.min(w - 1, Math.max(0, Math.round(x * (w - 1) / Math.max(1, output.width - 1))));
-        const bg = Math.max(55, background[my * w + mx]);
-        const gain = Math.max(0.82, Math.min(1.48, Math.pow(target / bg, 0.78)));
+        const mx = Math.min(w - 1, Math.round(x * (w - 1) / Math.max(1, output.width - 1)));
+        const bg = Math.max(70, background[my * w + mx]);
+        const desiredGain = Math.max(0.84, Math.min(1.20, Math.pow(target / bg, 0.62)));
         const i = (y * output.width + x) * 4;
-        data[i] = Math.min(252, Math.round(data[i] * gain));
-        data[i + 1] = Math.min(252, Math.round(data[i + 1] * gain));
-        data[i + 2] = Math.min(252, Math.round(data[i + 2] * gain));
+        const luma = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+        // Ink is much darker than its local paper background. Protect it from
+        // the illumination gain so letters do not fade or become gray.
+        const paperWeight = Math.max(0, Math.min(1, (luma - bg * 0.40) / Math.max(1, bg * 0.60)));
+        const gain = 1 + (desiredGain - 1) * paperWeight;
+        data[i] = Math.min(250, Math.round(data[i] * gain));
+        data[i + 1] = Math.min(250, Math.round(data[i + 1] * gain));
+        data[i + 2] = Math.min(250, Math.round(data[i + 2] * gain));
       }
     }
-    outputContext.putImageData(image, 0, 0);
+    outCtx.putImageData(image, 0, 0);
     return { canvas: output, enhanced: true };
   } catch (error) {
     console.warn('PageSnap built-in lighting correction failed:', error);
@@ -979,9 +1037,24 @@ async function processImage(blob) {
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close && bitmap.close();
 
-  // The engine is warmed up when scanning starts. Never wait on a network
-  // download inside capture processing; that would break the fast page rhythm.
-  const cv = window.cv && isOpenCvReady(window.cv) ? window.cv : null;
+  // If auto-correction is enabled, join the background engine load started by
+  // the scanner. This avoids silently saving the first pages uncorrected just
+  // because WASM was still initializing. Later captures reuse the ready engine.
+  let cv = isOpenCvReady(window.cv) ? window.cv : null;
+  let enginePending = false;
+  if (els.autoCrop.checked && !cv && openCvLoadPromise) {
+    // Preserve the fast capture rhythm. Give the already-running detector a
+    // short chance to finish; if it is still loading, save the photo safely
+    // and mark it for later reprocessing instead of blocking the scan session.
+    try {
+      const result = await Promise.race([
+        openCvLoadPromise.then(engine => ({ engine })),
+        new Promise(resolve => setTimeout(() => resolve({ pending: true }), 2400))
+      ]);
+      cv = result.engine || null;
+      enginePending = !!result.pending;
+    } catch (_) { cv = null; }
+  }
 
   let cropDetected = false;
   let lightingEnhanced = false;
@@ -1000,7 +1073,7 @@ async function processImage(blob) {
 
   lastProcessingInfo = { cropDetected, lightingEnhanced, engineReady: !!cv };
   const mode = els.enhancement.value;
-  if (mode !== 'color') {
+  if (mode === 'bw' || mode === 'gray') {
     const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const d = image.data;
     const histogram = new Uint32Array(256);
@@ -1010,21 +1083,17 @@ async function processImage(blob) {
     }
     const threshold = otsuThreshold(histogram, canvas.width * canvas.height);
     for (let i = 0; i < d.length; i += 4) {
-      if (mode === 'bw' || mode === 'gray') {
-        let gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
-        gray = mode === 'bw' ? (gray > threshold ? 255 : 0) : Math.min(255, Math.max(0, (gray - 128) * 1.12 + 128));
-        d[i] = d[i + 1] = d[i + 2] = gray;
-      } else {
-        // Auto mode keeps page colour and applies only a restrained contrast lift.
-        d[i] = Math.min(255, Math.max(0, (d[i] - 124) * 1.05 + 130));
-        d[i + 1] = Math.min(255, Math.max(0, (d[i + 1] - 124) * 1.05 + 130));
-        d[i + 2] = Math.min(255, Math.max(0, (d[i + 2] - 124) * 1.05 + 130));
-      }
+      let gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+      gray = mode === 'bw' ? (gray > threshold ? 255 : 0) : Math.min(255, Math.max(0, gray));
+      d[i] = d[i + 1] = d[i + 2] = gray;
     }
     ctx.putImageData(image, 0, 0);
   }
+  // Auto mode deliberately avoids a second global contrast boost: it can clip
+  // already-bright paper and erase fine text detail. Lighting balancing above
+  // is the only automatic tonal change.
   const outputBlob = await new Promise((resolve, reject) => canvas.toBlob(result => result ? resolve(result) : reject(new Error('Could not process this page image.')), 'image/jpeg', mode === 'bw' ? 0.9 : 0.9));
-  return { blob: outputBlob, cropDetected, lightingEnhanced, engineReady: !!cv };
+  return { blob: outputBlob, cropDetected, lightingEnhanced, engineReady: !!cv, enginePending };
 }
 
 function playCaptureFeedback() {
@@ -1065,7 +1134,8 @@ async function capturePage() {
       order: pages.length,
       ocrText: null,
       cropDetected: processed.cropDetected,
-      lightingEnhanced: processed.lightingEnhanced
+      lightingEnhanced: processed.lightingEnhanced,
+      processing: { cropDetected: processed.cropDetected, lightingEnhanced: processed.lightingEnhanced, engineReady: processed.engineReady, enginePending: processed.enginePending, processedAt: Date.now() }
     };
     setSaveIndicator(false);
     await request('put', 'pages', record);
@@ -1084,12 +1154,12 @@ async function capturePage() {
     stableSamples = 0;
     stableStartedAt = 0;
     const results = [];
-    if (els.autoCrop.checked) results.push(processed.cropDetected ? 'page straightened' : (processed.engineReady ? 'page edges not clear' : 'saved without perspective correction')); 
-    if (els.shadow.checked) results.push(processed.lightingEnhanced ? 'lighting balanced' : 'lighting already even');
+    if (els.autoCrop.checked) results.push(processed.cropDetected ? 'page cropped and straightened' : (processed.enginePending ? 'detector still loading · original kept for later reprocessing' : (processed.engineReady ? 'page outline not confident · original kept' : 'detector unavailable · original kept')));
+    if (els.shadow.checked) results.push(processed.lightingEnhanced ? 'lighting balanced' : 'lighting correction not needed or unavailable');
     const correctionLabel = results.length ? ` · ${results.join(' · ')}` : '';
     setStatus(`Page ${pages.length} saved${correctionLabel} · show the next page`, 'scanning');
     els.captureState.textContent = 'Waiting';
-    if (results.some(result => result.includes('not clear'))) {
+    if (results.some(result => result.includes('original kept'))) {
       showToast(`Page ${pages.length} saved. ${results.join('; ')}.`, 3000);
     }
   } catch (error) {
@@ -1100,6 +1170,54 @@ async function capturePage() {
     stableStartedAt = 0;
   } finally {
     captureBusy = false;
+  }
+}
+
+async function reprocessSavedPages() {
+  if (!pages.length || exportBusy) return;
+  if (!els.autoCrop.checked) {
+    showToast('Turn on Automatic page correction before reprocessing.', 3500);
+    return;
+  }
+  const candidates = pages.filter(page => !(page.processing && page.processing.cropDetected));
+  if (!candidates.length) {
+    showToast('All saved pages already have perspective correction.', 3200);
+    return;
+  }
+  const button = els.reprocess;
+  if (button) { button.disabled = true; button.textContent = 'Loading detector…'; }
+  try {
+    const cv = await preloadOpenCv(true);
+    if (!cv) {
+      showToast('Page detector did not load. Your saved scans were not changed.', 4200);
+      return;
+    }
+    if (!confirm(`Reprocess ${candidates.length} uncorrected saved page${candidates.length === 1 ? '' : 's'}? Existing pages with successful correction will be left untouched.`)) return;
+    if (button) button.textContent = 'Reprocessing…';
+    let correctedCount = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const current = candidates[i];
+      if (button) button.textContent = `Processing ${i + 1}/${candidates.length}…`;
+      const processed = await processImage(current.blob);
+      const updated = {
+        ...current,
+        blob: processed.blob,
+        cropDetected: processed.cropDetected,
+        lightingEnhanced: processed.lightingEnhanced,
+        processing: { cropDetected: processed.cropDetected, lightingEnhanced: processed.lightingEnhanced, engineReady: processed.engineReady, enginePending: processed.enginePending, processedAt: Date.now() }
+      };
+      await request('put', 'pages', updated);
+      const index = pages.findIndex(page => page.id === current.id);
+      if (index >= 0) pages[index] = updated;
+      if (processed.cropDetected) correctedCount++;
+    }
+    renderPages();
+    updateStorageEstimate();
+    showToast(`${candidates.length} page${candidates.length === 1 ? '' : 's'} checked · ${correctedCount} successfully cropped`, 4200);
+  } catch (error) {
+    showToast(error.message || 'Could not reprocess the saved pages.', 4200);
+  } finally {
+    if (button) { button.disabled = false; button.textContent = 'Reprocess saved pages'; }
   }
 }
 
@@ -1189,6 +1307,11 @@ async function addOcrLayer(pdfPage, blob, pageWidth, pageHeight, font, worker) {
 
 async function exportPdf() {
   if (exportBusy || !pages.length) return;
+  const uncorrected = pages.filter(page => !(page.processing && page.processing.cropDetected)).length;
+  if (uncorrected > 0 && els.autoCrop.checked) {
+    const proceed = confirm(`${uncorrected} of ${pages.length} saved page${pages.length === 1 ? '' : 's'} do not have confirmed perspective correction. Use “Reprocess saved pages” first, or export these original/unverified images anyway?`);
+    if (!proceed) return;
+  }
   exportBusy = true;
   await stopScanning();
   els.finish.disabled = true;
@@ -1295,37 +1418,20 @@ function wireEvents() {
   els.folderButton && els.folderButton.addEventListener('click', chooseExportFolder);
   if (els.loadEngine) {
     els.loadEngine.addEventListener('click', async () => {
-      if (isOpenCvReady()) {
-        els.cropEngine.textContent = 'Page detection engine ready.';
-        els.loadEngine.hidden = true;
-        return;
-      }
       els.loadEngine.disabled = true;
       els.loadEngine.textContent = 'Loading detector…';
-      els.cropEngine.textContent = 'Loading the advanced page detector. The camera and saved pages remain available.';
-      // Permit an explicit retry after a previous CDN failure.
-      if (openCvUnavailable) {
-        openCvUnavailable = false;
-        openCvLoadPromise = null;
-      }
       try {
-        const engine = await preloadOpenCv();
-        if (engine) {
-          els.cropEngine.textContent = 'Page detection engine ready.';
-          els.loadEngine.hidden = true;
-          showToast('Advanced page detection is ready.');
-        } else {
-          els.cropEngine.textContent = 'Could not load the page detector. Scanning and lighting correction still work.';
-          els.loadEngine.disabled = false;
-          els.loadEngine.textContent = 'Try loading again';
-        }
-      } catch (_) {
-        els.cropEngine.textContent = 'Could not load the page detector. Scanning and lighting correction still work.';
+        const engine = await preloadOpenCv(true);
+        if (engine) showToast('Page detector is ready.');
+        else showToast('Page detector could not load. Check the visible status and retry later.', 4200);
+      } finally {
         els.loadEngine.disabled = false;
-        els.loadEngine.textContent = 'Try loading again';
+        if (isOpenCvReady()) els.loadEngine.hidden = true;
+        else { els.loadEngine.hidden = false; els.loadEngine.textContent = 'Retry page detector'; }
       }
     });
   }
+  if (els.reprocess) els.reprocess.addEventListener('click', reprocessSavedPages);
   els.helpButton.addEventListener('click', () => els.help.showModal());
   els.helpDone.addEventListener('click', () => els.help.close());
   document.querySelector('.close-modal').addEventListener('click', () => els.help.close());
@@ -1352,7 +1458,7 @@ async function initialize() {
     if (savedCrop !== undefined) els.autoCrop.checked = !!savedCrop;
     if (savedShadow !== undefined) els.shadow.checked = !!savedShadow;
     els.ocr.addEventListener('change', () => saveMeta('ocrEnabled', els.ocr.checked).catch(() => {}));
-    els.autoCrop.addEventListener('change', () => saveMeta('autoCropEnabled', els.autoCrop.checked).catch(() => {}));
+    els.autoCrop.addEventListener('change', () => { saveMeta('autoCropEnabled', els.autoCrop.checked).catch(() => {}); if (els.autoCrop.checked) void preloadOpenCv(); });
     els.shadow.addEventListener('change', () => saveMeta('shadowEnabled', els.shadow.checked).catch(() => {}));
     setSaveIndicator(true);
   } catch (error) {

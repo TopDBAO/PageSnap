@@ -93,11 +93,11 @@
             <option value="gray">Grayscale</option>
             <option value="bw">Black & white</option>
           </select>
-          <div class="setting-row"><div><b>Automatic page correction</b><small>Detect page outline using several image-analysis passes; crop and straighten</small></div><label class="switch"><input type="checkbox" id="autoCropToggle" checked><span></span></label></div>
+          <div class="setting-row"><div><b>Automatic page correction</b><small>Load the detector automatically when scanning starts; crop and straighten clear single-page outlines</small></div><label class="switch"><input type="checkbox" id="autoCropToggle" checked><span></span></label></div>
           <div class="setting-row"><div><b>Reduce uneven lighting</b><small>Balance broad shadows while preserving ink and paper colour</small></div><label class="switch"><input type="checkbox" id="shadowToggle" checked><span></span></label></div>
           <div class="engine-load-row">
-            <p class="tiny-note engine-note" id="cropEngineStatus">Camera starts immediately. Advanced page detection is optional and loads only when requested.</p>
-            <button class="engine-load-button" id="loadCropEngineButton" type="button">Load page detector</button>
+            <p class="tiny-note engine-note" id="cropEngineStatus">Page detector loads automatically when scanning starts. The first page may take longer while it initializes.</p>
+            <button class="engine-load-button" id="loadCropEngineButton" type="button" hidden>Retry page detector</button>
           </div>
           <div class="setting-row"><div><b>Capture sound</b><small>Beep and vibrate after a page</small></div><label class="switch"><input type="checkbox" id="soundToggle" checked><span></span></label></div>
           <div class="setting-row"><div><b>Keep screen awake</b><small>While scanning, where supported</small></div><label class="switch"><input type="checkbox" id="wakeToggle" checked><span></span></label></div>
@@ -112,12 +112,13 @@
         <section class="panel pages-panel">
           <div class="panel-heading"><div><p class="eyebrow">REVIEW</p><h2>Your pages</h2></div><button class="text-button" id="clearButton" type="button" disabled>Clear all</button></div>
           <div class="empty-pages" id="emptyPages"><div class="empty-stack"><span></span><span></span><span></span></div><b>No pages yet</b><p>Your captured pages will appear here. You can delete or reorder them before exporting.</p></div>
+          <div class="page-review-tools"><button class="engine-load-button reprocess-button" id="reprocessButton" type="button" hidden>Reprocess saved pages</button><span class="tiny-note">The thumbnail and exported PDF use the same processed page image.</span></div>
           <div class="page-grid" id="pageGrid"></div>
           <div class="review-footer" id="reviewFooter" hidden><span id="reviewCount">0 pages</span><span>Use arrows to reorder</span></div>
         </section>
       </aside>
     </section>
-    <footer class="app-footer"><span>PageSnap v0.4 · Responsive startup & on-demand page detection</span><span>Works best in a well-lit room with the rear camera.</span></footer>
+    <footer class="app-footer"><span>PageSnap v0.5 · Automatic detector loading & verified page processing</span><span>Works best in a well-lit room with the rear camera.</span></footer>
   </main>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -127,7 +128,7 @@
     <div class="modal-content">
       <p>Press <b>Start scanning</b> once. PageSnap watches the camera preview for movement. When the view becomes steady, it captures a page, saves it locally, and waits until it sees a meaningful change before capturing again.</p>
       <ol><li>Place the full page inside the guide and hold your phone steady.</li><li>Wait for the capture beep and the page count to increase.</li><li>Lift your phone, turn the page, point it at the next page and hold still.</li><li>Press <b>Finish & export</b> when you are done.</li></ol>
-      <p class="notice"><b>Important:</b> This is still an early prototype. PageSnap now checks several kinds of page-edge evidence, but automatic cropping can still fail when the paper edge has little contrast, is covered, or curves near the spine. Broad shadow balancing is not the same as removing a hard hand shadow. Review the thumbnails before exporting.</p>
+      <p class="notice"><b>Important:</b> This is still an early prototype. PageSnap loads its page detector automatically when scanning starts. A saved page card reports whether perspective correction actually succeeded. Automatic cropping can still fail when the paper edge has little contrast, is covered, or curves near the spine. Frame one page at a time and review each thumbnail before exporting. A two-page spread may not be separable when its gutter or page edges are unclear.</p>
       <p>Camera access requires a secure website address (HTTPS) or localhost. Keep this page open while scanning. The pages are saved in this browser's local storage area (IndexedDB), not uploaded to a server.</p>
     </div>
     <div class="modal-actions"><button class="primary-button small" id="helpDone" type="button">Got it</button></div>

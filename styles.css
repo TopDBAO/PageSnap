@@ -7,3 +7,14 @@
 .engine-note{margin-top:-3px;margin-bottom:8px;color:#91a5bb}
 
 .engine-load-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:4px 0 9px}.engine-load-row .engine-note{margin:0;flex:1 1 180px}.engine-load-button{border:1px solid #456454;background:#162c2a;color:#a9f0d0;border-radius:9px;padding:8px 10px;font:inherit;font-size:10px;font-weight:800;cursor:pointer;min-height:34px}.engine-load-button:disabled{opacity:.55;cursor:wait}.engine-load-button[hidden]{display:none}
+
+
+/* v0.5 corrections: do not let component display rules override the hidden state. */
+.empty-pages[hidden], .review-footer[hidden], .engine-load-button[hidden] { display: none !important; }
+.page-card img { object-fit: contain; background: #e6e9ed; }
+.page-card-state { font-size: 8px; line-height: 1.35; margin: -2px 0 6px; }
+.page-card-state.success { color: #8fe0bc; }
+.page-card-state.warning { color: #e6c58a; }
+.page-review-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; }
+.page-review-tools .tiny-note { margin: 0; flex: 1 1 140px; }
+.reprocess-button { white-space: nowrap; }
